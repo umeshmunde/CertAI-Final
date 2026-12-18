@@ -140,7 +140,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <span class="key-status-badge untested" id="key-status-${i}">⚪ Not Tested</span>
                 </div>
                 <div class="input-with-icon-right">
-                    <input type="password" class="key-input" id="key-input-${i}" placeholder="AIzaSy..." value="${escapeHtml(keyVal)}" autocomplete="off" />
+                    <input type="password" class="key-input" id="key-input-${i}" placeholder="Enter Gemini API key..." value="${escapeHtml(keyVal)}" autocomplete="off" />
                     <button type="button" class="key-eye-btn" data-target="key-input-${i}" title="Toggle visibility">👁️</button>
                     <button type="button" class="key-clear-btn" data-target="key-input-${i}" title="Clear key">&times;</button>
                 </div>
@@ -178,7 +178,7 @@ document.addEventListener('DOMContentLoaded', () => {
             };
         });
 
-        // Real-time format check: Google AI Studio keys start with "AIzaSy"
+        // Real-time key status check
         document.querySelectorAll('#gemini-keys-container .key-input').forEach(inp => {
             inp.oninput = () => {
                 const idx = inp.id.replace('key-input-', '');
@@ -188,9 +188,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (!val) {
                     badge.textContent = '⚪ Not Tested';
                     badge.className = 'key-status-badge untested';
-                } else if (!val.startsWith('AIzaSy')) {
-                    badge.textContent = '⚠️ Must start with AIzaSy...';
-                    badge.className = 'key-status-badge invalid';
                 } else {
                     badge.textContent = '⚪ Ready to Test';
                     badge.className = 'key-status-badge untested';
@@ -277,7 +274,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <span class="key-status-badge untested" id="key-status-${newIndex}">⚪ Not Tested</span>
                 </div>
                 <div class="input-with-icon-right">
-                    <input type="password" class="key-input" id="key-input-${newIndex}" placeholder="AIzaSy..." autocomplete="off" />
+                    <input type="password" class="key-input" id="key-input-${newIndex}" placeholder="Enter Gemini API key..." autocomplete="off" />
                     <button type="button" class="key-eye-btn" data-target="key-input-${newIndex}" title="Toggle visibility">👁️</button>
                     <button type="button" class="key-clear-btn" data-target="key-input-${newIndex}" title="Clear key">&times;</button>
                 </div>

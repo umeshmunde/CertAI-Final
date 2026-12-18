@@ -1660,14 +1660,6 @@ app.post('/api/keys/test', async (req, res) => {
                 return { index: idx, status: 'empty', message: 'No key provided' };
             }
             const masked = maskApiKey(trimmed);
-            if (!trimmed.startsWith('AIzaSy')) {
-                return {
-                    index: idx,
-                    keyMasked: masked,
-                    status: 'invalid',
-                    message: 'Invalid Format (Google AI Studio keys start with "AIzaSy...")'
-                };
-            }
             const startTime = Date.now();
             
             const testModels = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-1.5-flash', 'gemini-2.0-flash'];

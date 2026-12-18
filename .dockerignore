@@ -1,0 +1,16 @@
+node_modules
+npm-debug.log
+.git
+.gitignore
+.env
+.env.*
+uploads/*
+!uploads/.gitkeep
+downloads/*
+!downloads/.gitkeep
+check_models.js
+test_keys.js
+debug_test.js
+*.log
+.DS_Store
+Thumbs.db
