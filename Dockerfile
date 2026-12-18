@@ -1,25 +1,23 @@
 FROM node:20-slim
 
-# Create non-root user for container security
-RUN useradd -m -u 1000 user
-
 WORKDIR /app
+RUN chown node:node /app
 
 # Install dependencies first for better layer caching
-COPY --chown=user:user package.json ./
+COPY --chown=node:node package.json ./
 RUN npm install --omit=dev
 
 # Copy application source
-COPY --chown=user:user . .
+COPY --chown=node:node . .
 
 # Ensure writable runtime directories exist
-RUN mkdir -p uploads downloads && chown -R user:user /app
+RUN mkdir -p uploads downloads && chown -R node:node /app
 
-USER user
+USER node
 
 ENV NODE_ENV=production
 ENV PORT=8080
 
 EXPOSE 8080
 
-CMD ["node", "server.js"]
+CMD ["node", "--max-old-space-size=192", "server.js"]

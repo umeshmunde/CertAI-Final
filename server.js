@@ -9,8 +9,34 @@ const path = require('path');
 const crypto = require('crypto');
 const AdmZip = require('adm-zip');
 const sharp = require('sharp');
-const Tesseract = require('tesseract.js');
-const pdfParse = require('pdf-parse');
+sharp.cache(false);
+sharp.concurrency(1);
+
+// Serialize Tesseract WASM OCR so at most 1 worker runs at a time (prevents 512MB OOM spikes)
+let tesseractQueue = Promise.resolve();
+
+/**
+ * Lazy-load pdf-parse and extract text cleanly (supports pdf-parse v1 function and v2 PDFParse class).
+ */
+async function extractPdfText(buffer) {
+    const pdfMod = require('pdf-parse');
+    if (typeof pdfMod === 'function') {
+        const res = await pdfMod(buffer);
+        return res?.text || '';
+    }
+    if (pdfMod && typeof pdfMod.PDFParse === 'function') {
+        const parser = new pdfMod.PDFParse({ data: new Uint8Array(buffer) });
+        try {
+            const res = await parser.getText();
+            return res?.text || '';
+        } finally {
+            if (typeof parser.destroy === 'function') {
+                await parser.destroy().catch(() => {});
+            }
+        }
+    }
+    return '';
+}
 
 // Global Safety Guards: Prevent unhandled worker or async errors from crashing the process
 process.on('uncaughtException', (err) => {
@@ -229,28 +255,34 @@ async function performLocalOCR(filePath) {
     if (ext === '.pdf') {
         try {
             const dataBuffer = fs.readFileSync(filePath);
-            const pdfData = await pdfParse(dataBuffer);
-            if (pdfData.text && pdfData.text.trim().length > 20) {
-                console.log(`[PDF Text Extraction] Extracted ${pdfData.text.length} chars directly from PDF '${path.basename(filePath)}'.`);
-                return pdfData.text;
+            const extractedText = await extractPdfText(dataBuffer);
+            if (extractedText && extractedText.trim().length > 20) {
+                console.log(`[PDF Text Extraction] Extracted ${extractedText.length} chars directly from PDF '${path.basename(filePath)}'.`);
+                return extractedText;
             }
         } catch (pdfErr) {
             console.warn(`[PDF Direct Parse warning]: ${pdfErr.message}`);
         }
     }
 
-    // Free Offline Image OCR using Tesseract.js (safely guarded against worker crashes)
-    try {
-        console.log(`[Tesseract Free Local OCR] Processing '${path.basename(filePath)}'...`);
-        const result = await Tesseract.recognize(filePath, 'eng').catch(tessErr => {
-            console.warn('[Tesseract worker warning]:', tessErr.message);
-            return null;
-        });
-        return result?.data?.text || '';
-    } catch (err) {
-        console.warn('[Tesseract Free Local OCR Warning]:', err.message);
-        return '';
-    }
+    // Free Offline Image OCR using Tesseract.js (lazy-loaded & serialized to stay under 512MB RAM)
+    const runOcr = async () => {
+        try {
+            console.log(`[Tesseract Free Local OCR] Processing '${path.basename(filePath)}'...`);
+            const Tesseract = require('tesseract.js');
+            const result = await Tesseract.recognize(filePath, 'eng').catch(tessErr => {
+                console.warn('[Tesseract worker warning]:', tessErr.message);
+                return null;
+            });
+            return result?.data?.text || '';
+        } catch (err) {
+            console.warn('[Tesseract Free Local OCR Warning]:', err.message);
+            return '';
+        }
+    };
+    const nextRun = tesseractQueue.then(runOcr, runOcr);
+    tesseractQueue = nextRun.catch(() => {});
+    return await nextRun;
 }
 
 // Perform OCR using OCR.Space API with Free Local Tesseract fallback
@@ -1200,7 +1232,7 @@ async function processSingleFileHelper({ filePath, driveLink, originalName, skip
         throw new Error(`File not found: ${filePath}`);
     }
 
-    const fileBuffer = fs.readFileSync(filePath);
+    let fileBuffer = fs.readFileSync(filePath);
     const fileHash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
 
     // Duplicate Check (In-memory & Excel Cache)
@@ -1222,8 +1254,8 @@ async function processSingleFileHelper({ filePath, driveLink, originalName, skip
     // ULTRA-FAST PATH 1: Direct PDF text extraction (< 0.005 seconds per PDF)
     if (ext === '.pdf') {
         try {
-            const pdfData = await pdfParse(fileBuffer);
-            if (pdfData.text && pdfData.text.trim().length > 30) {
+            const pdfText = await extractPdfText(fileBuffer);
+            if (pdfText && pdfText.trim().length > 30) {
                 console.log(`⚡ [PDF Fast Extraction] Parsed '${originalName || path.basename(filePath)}' in < 0.01s.`);
                 
                 const availableGemini = getAllGeminiKeys(requestKeys);
@@ -1231,27 +1263,27 @@ async function processSingleFileHelper({ filePath, driveLink, originalName, skip
 
                 if (availableGemini.length > 0 && (activeAiEngine === 'gemini' || activeAiEngine === 'auto')) {
                     try {
-                        parsedData = await parseWithGemini(pdfData.text, driveLink, requestKeys);
+                        parsedData = await parseWithGemini(pdfText, driveLink, requestKeys);
                     } catch (e) {}
                 }
 
                 if (!parsedData && effectiveGroq) {
                     try {
                         console.log(`⚡ [Groq Qwen AI] Parsing PDF '${originalName || path.basename(filePath)}'...`);
-                        parsedData = await executeWithRetry(() => parseWithGroqQwen(pdfData.text, driveLink, effectiveGroq));
+                        parsedData = await executeWithRetry(() => parseWithGroqQwen(pdfText, driveLink, effectiveGroq));
                     } catch (groqErr) {
                         console.warn(`Groq Qwen AI failed for PDF, falling back to heuristic parser:`, groqErr.message);
-                        parsedData = parseCertificateText(pdfData.text, driveLink);
+                        parsedData = parseCertificateText(pdfText, driveLink);
                     }
                 } else if (!parsedData) {
-                    parsedData = parseCertificateText(pdfData.text, driveLink);
+                    parsedData = parseCertificateText(pdfText, driveLink);
                 }
                 parsedData.file_hash = fileHash;
                 parsedData.ocr_hash = fileHash;
                 if (!skipDelete && filePath.includes('uploads')) {
                     try { fs.unlinkSync(filePath); } catch (e) {}
                 }
-                return { isDuplicate: false, data: parsedData, message: 'Extracted in < 0.01s via Direct PDF Parse', rawText: pdfData.text };
+                return { isDuplicate: false, data: parsedData, message: 'Extracted in < 0.01s via Direct PDF Parse', rawText: pdfText };
             }
         } catch (pdfErr) {
             console.warn(`[PDF Fast Path Warning]: ${pdfErr.message}, falling back to Vision AI/OCR...`);
@@ -1285,6 +1317,10 @@ async function processSingleFileHelper({ filePath, driveLink, originalName, skip
             console.warn(`[Gemini Vision Notice]: ${vlmErr.message}. Falling back to OCR...`);
         }
     }
+
+    // Release raw image buffers early so GC can reclaim memory before OCR/parsing
+    fileBuffer = null;
+    apiBuffer = null;
 
     // 2. Text-Based AI / OCR Fallback (If Vision AI was skipped or failed)
     if (!parsedData) {
@@ -1369,7 +1405,7 @@ app.post('/api/extract', upload.single('image'), async (req, res) => {
             } else {
                 console.log(`[Ultra-Fast Batch] Starting parallel processing for ${fileIds.length} files...`);
                 
-                const concurrency = 5;
+                const concurrency = 2; // Bounded for 512MB free containers
                 const batchResults = [];
                 const newExtracted = [];
 
@@ -1479,7 +1515,7 @@ app.post('/api/extract-batch', upload.array('images', 500), async (req, res) => 
         }
 
         console.log(`[High-Speed Batch API] Processing chunk of ${req.files.length} uploaded files...`);
-        const concurrency = 3; // 3 parallel requests to respect Groq rate limits smoothly
+        const concurrency = 2; // Bounded for 512MB free containers & rate limits
         const batchResults = [];
         const newExtractedData = [];
 
@@ -1576,7 +1612,7 @@ app.post('/api/extract-zip', upload.single('zipFile'), async (req, res) => {
             return res.status(400).json({ error: 'No valid certificate image files (JPG, PNG, WEBP) found in the ZIP archive.' });
         }
 
-        const concurrency = 12; // 12 parallel Workers for ultra-speed ZIP processing
+        const concurrency = 3; // Bounded for 512MB free containers (prevents OOM during ZIP batches)
         const batchResults = [];
         const newExtractedData = [];
 
@@ -2050,6 +2086,17 @@ app.post('/api/login', (req, res) => {
         name: 'Faculty / Guest User',
         token: 'public-access-token',
         message: 'Open Access Enabled. Full extraction and report features available to all users.'
+    });
+});
+
+// Health check endpoint for Render / uptime monitoring
+app.get('/health', (req, res) => {
+    const mem = process.memoryUsage();
+    res.json({
+        status: 'ok',
+        uptimeSec: Math.round(process.uptime()),
+        rssMB: Math.round(mem.rss / 1024 / 1024),
+        heapUsedMB: Math.round(mem.heapUsed / 1024 / 1024)
     });
 });
 

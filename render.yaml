@@ -3,9 +3,11 @@ services:
     name: certai-backend
     env: node
     plan: free
-    buildCommand: npm install
-    startCommand: node server.js
+    buildCommand: npm install --omit=dev
+    startCommand: node --max-old-space-size=384 server.js
     envVars:
+      - key: NODE_ENV
+        value: production
       - key: PORT
         value: 3000
       - key: GEMINI_API_KEY
